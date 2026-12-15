@@ -1,7 +1,12 @@
 // src/cron/cronjobs.js (o donde prefieras)
 const { CronJob } = require('cron');
-const { remindEvento, sendEventosSemanales } = require('../api/evento/evento.controller');
+const {
+  remindEvento,
+  sendEventosDiarios,
+  sendEventosSemanales,
+} = require('../api/evento/evento.controller');
 const { festivalDesactivado } = require('../api/festival/festival.controller');
+const { connectDB } = require('../utils/db');
 
 
 
@@ -23,6 +28,22 @@ function startCronJobs() {
     'Europe/Madrid'
   );
 
+  // Envío diario de los eventos pendientes: todos los días a las 16:00 (hora Madrid)
+  const eventosDiariosJob = new CronJob(
+    '0 16 * * *',
+    async () => {
+      try {
+        await connectDB();
+        const resultado = await sendEventosDiarios();
+        console.log("sendEventosDiarios ejecutado con éxito.", resultado);
+      } catch (error) {
+        console.error("Error al ejecutar sendEventosDiarios:", error);
+      }
+    },
+    null,
+    true,
+    'Europe/Madrid'
+  );
 
   // Recordatorio diario: todos los días a las 10:00 (hora Madrid)
   const recordatorioEventoJob = new CronJob(

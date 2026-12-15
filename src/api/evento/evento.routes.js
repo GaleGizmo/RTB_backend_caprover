@@ -14,8 +14,8 @@ const {
   getEventosDesdeHoy,
   getEventosParaCalendar,
   getEventosEntreFechas,
-  sendEventosDiarios,
- 
+  sendEventosDiariosHandler,
+  runMigration,
   sendCorreccion,
 } = require("./evento.controller.js");
 
@@ -30,9 +30,10 @@ eventoRoutes.put("/:idEvento", [isAdmin], upload.single("image"), uploadToCloudi
 eventoRoutes.post("/", [isAdmin], upload.single("image"), uploadToCloudinaryMiddleware, setEvento);
 eventoRoutes.get("/sendEventosSemanales", sendEventosSemanalesHandler);
 eventoRoutes.get("/remindEvento", remindEventosHandler);
-eventoRoutes.get("/sendEventosDiarios", [isAdmin], sendEventosDiarios);
+eventoRoutes.get("/sendEventosDiarios", [isAdmin], sendEventosDiariosHandler);
 eventoRoutes.delete("/:idEvento", [isAdmin], deleteEvento);
 eventoRoutes.post("/correccion", [isAdmin], sendCorreccion);
+eventoRoutes.post("/migrations", isAdmin, runMigration);
 eventoRoutes.post("/updateSiteField", isAdmin, updateSiteField);
 
 module.exports = eventoRoutes;
