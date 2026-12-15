@@ -24,9 +24,10 @@ API REST que da soporte a la plataforma Rock The Barrio. Gestiona eventos de mú
 | DELETE | `/:idEvento` | Admin |
 | GET | `/sendEventosSemanales` | Interno (cron) |
 | GET | `/remindEvento` | Interno (cron) |
-| GET | `/sendEventosDiarios` | Admin |
+| GET | `/sendEventosDiarios` | Admin (ejecución manual) |
 | POST | `/correccion` | Admin |
-| POST | `/updateSiteField` | Admin |
+| POST | `/migrations` | Admin |
+| POST | `/updateSiteField` | Admin (migración retirada) |
 
 ### Usuarios — `/usuario`
 
@@ -95,7 +96,30 @@ Genera el sitemap XML dinámico del sitio.
 Se ejecutan únicamente en entornos no serverless (excluido Vercel):
 
 - **Lunes** — Envío de la lista de eventos de la semana por email.
-- **Periódico** — Recordatorio de eventos favoritos próximos a los usuarios suscritos.
+- **Todos los días a las 16:00** — Envío de eventos nuevos pendientes a usuarios suscritos.
+- **Todos los días a las 10:00** — Recordatorio de eventos favoritos próximos a los usuarios suscritos.
+
+Antes del primer despliegue con el envío diario automático, se debe ejecutar
+`npm run migrate:event-notifications`. La migración marca como enviados los
+eventos anteriores para evitar que vuelvan a notificarse. Los eventos creados
+después del cambio comienzan con `sentToUsers: false`. Si MongoDB no expone su
+puerto públicamente, el comando debe ejecutarse desde el contenedor del backend
+desplegado, que ya dispone de la variable `DB_URL` y acceso a la red privada.
+Para sobrescribir temporalmente la conexión se puede usar `MIGRATION_DB_URL`.
+
+La migración también puede ejecutarse desde el backend desplegado mediante:
+
+```http
+POST /evento/migrations
+Content-Type: application/json
+
+{
+  "migration": "mark-events-as-sent"
+}
+```
+
+El endpoint utiliza una lista de migraciones autorizadas en código; no acepta
+campos ni operadores MongoDB arbitrarios.
 
 ---
 

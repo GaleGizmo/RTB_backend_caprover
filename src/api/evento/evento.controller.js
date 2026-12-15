@@ -12,6 +12,10 @@ const User = require("../usuario/usuario.model");
 const Evento = require("./evento.model");
 const { nanoid } = require("nanoid");
 const { addEventoToFestival } = require("../festival/festival.controller");
+const {
+  eventoMigrationNames,
+  runEventoMigration,
+} = require("../../utils/migrations/evento.migrations");
 const ZONA = "Europe/Madrid";
 //recoge todos los eventos de la BBDD
 const getAllEventos = async (req, res, next) => {
@@ -158,38 +162,18 @@ const remindEventosHandler = async (req, res) => {
   }
 };
 
-// Función reutilizada por el envío semanal y el diario.
-// - Modo semanal: field="date_start" → eventos cuya fecha de celebración cae en la ventana.
-// - Modo diario:  field="createdAt"  → eventos creados en las últimas ~24 h.
-//   En este modo se añade un filtro extra para descartar eventos cuya fecha de
-//   celebración ya ha pasado (creados pero celebrados ayer o antes).
+// Busca los eventos de una ventana y descarta los que no deben incluirse en correos.
 const getEventosAEnviar = async (fechaInicio, fechaFin, field) => {
-  try {
-    const query = {};
-    query[field] = { $gte: fechaInicio, $lt: fechaFin };
-    const eventosExcluidos = ["cancelled", "soldout", "draft"];
-    const eventos = await Evento.find(query)
-      .populate("location")
-      .sort({ date_start: 1 });
-    // Evita mandar en los eventos diarios los que se añadieran y tuvieran lugar el día anterior
-    if (field === "createdAt") {
-      const eventosExceptoLosDeAyer = eventos.filter(
-        (evento) =>
-          evento.date_start > fechaFin &&
-          !eventosExcluidos.includes(evento.status),
-      );
+  const query = {};
+  query[field] = { $gte: fechaInicio, $lt: fechaFin };
+  const eventosExcluidos = ["cancelled", "soldout", "draft"];
+  const eventos = await Evento.find(query)
+    .populate("location")
+    .sort({ date_start: 1 });
 
-      return eventosExceptoLosDeAyer;
-    }
-
-    const eventosActivos = eventos.filter(
-      (evento) => !eventosExcluidos.includes(evento.status),
-    );
-
-    return eventosActivos;
-  } catch (error) {
-    return { status: 500, message: "Error ao obter eventos a mandar" };
-  }
+  return eventos.filter(
+    (evento) => !eventosExcluidos.includes(evento.status),
+  );
 };
 
 // Envío secuencial con pausa entre correos para evitar superar el límite de tasa del servidor SMTP
@@ -233,39 +217,73 @@ const sendEventosSemanalesHandler = async (req, res) => {
     res.status(500).send({ error: "Error al enviar eventos semanales" });
   }
 };
-// Se ejecuta a las 16:00 h (hora de Madrid) mediante cron.
-// Captura los eventos creados en la ventana [ayer 16:00 – hoy 16:00],
-// asegurando que cada evento recién publicado se notifique exactamente una vez.
-const sendEventosDiarios = async (req, res, next) => {
+
+let envioDiarioEnCurso = false;
+
+const sendEventosDiarios = async () => {
+  if (envioDiarioEnCurso) {
+    const error = new Error("El envío diario de eventos ya está en curso");
+    error.status = 409;
+    throw error;
+  }
+
+  envioDiarioEnCurso = true;
+
   try {
     const semanal = false;
-    const ahora = DateTime.now().setZone(ZONA);
-    const fechaInicio = ahora
-      .minus({ days: 1 })
-      .set({ hour: 16, minute: 0, second: 0, millisecond: 0 })
-      .toUTC()
-      .toJSDate();
-    const fechaFin = ahora
-      .set({ hour: 16, minute: 0, second: 0, millisecond: 0 })
-      .toUTC()
-      .toJSDate();
-    const eventosDia = await getEventosAEnviar(
-      fechaInicio,
-      fechaFin,
-      "createdAt",
+    const ahora = new Date();
+    const eventosPendientes = await Evento.find({
+      sentToUsers: false,
+      date_start: { $gt: ahora },
+      status: { $nin: ["cancelled", "soldout", "draft"] },
+    })
+      .populate("location")
+      .sort({ date_start: 1 });
+
+    if (eventosPendientes.length === 0) {
+      return { eventosEnviados: 0, usuariosNotificados: 0 };
+    }
+
+    const usuarios = await User.find(
+      { newevent: true },
+      "email username",
+    ).lean();
+
+    await sendCorreos(usuarios, eventosPendientes, semanal);
+    await Evento.updateMany(
+      {
+        _id: { $in: eventosPendientes.map((evento) => evento._id) },
+        sentToUsers: false,
+      },
+      { $set: { sentToUsers: true } },
     );
-    if (eventosDia && eventosDia.length > 0) {
-      const usuarios = await User.find(
-        { newevent: true },
-        "email username",
-      ).lean();
-      await sendCorreos(usuarios, eventosDia, semanal);
-      return res.status(200).send({ message: "Eventos de hoxe enviados" });
-    } else {
+
+    return {
+      eventosEnviados: eventosPendientes.length,
+      usuariosNotificados: usuarios.length,
+    };
+  } finally {
+    envioDiarioEnCurso = false;
+  }
+};
+
+const sendEventosDiariosHandler = async (req, res, next) => {
+  try {
+    const resultado = await sendEventosDiarios();
+
+    if (resultado.eventosEnviados === 0) {
       return res.status(200).send({ message: "No se engadiron eventos" });
     }
+
+    return res.status(200).send({
+      message: "Eventos de hoxe enviados",
+      ...resultado,
+    });
   } catch (error) {
-    error.message = "Erro ao mandar eventos diarios";
+    console.error("Error al enviar eventos diarios:", error);
+    if (error.status !== 409) {
+      error.message = "Erro ao mandar eventos diarios";
+    }
     return next(error);
   }
 };
@@ -320,6 +338,7 @@ const setEvento = async (req, res, next) => {
       location,
       shortURL,
       timestamp,
+      sentToUsers: false,
     });
     if (req.file) {
       newEvento.image = req.file.path;
@@ -396,9 +415,11 @@ const updateEvento = async (req, res, next) => {
       req.body.location = undefined;
     }
 
+    const camposActualizables = { ...req.body };
+    delete camposActualizables.sentToUsers;
     const updatedEvento = await Evento.findByIdAndUpdate(
       idEvento,
-      { $set: req.body },
+      { $set: camposActualizables },
       { new: true, runValidators: true },
     );
     // If the event has been added to a festival, update the festival's events list
@@ -435,57 +456,29 @@ const sendCorreccion = async (req, res, next) => {
   }
 };
 
-// Script de migración puntual: rellena el campo `location` (ObjectId) en eventos
-// que solo tienen el campo de texto libre `site`, buscando coincidencia por nombre
-// de localización (insensible a mayúsculas y acentos).
-const updateSiteField = async (req, res, next) => {
+const runMigration = async (req, res, next) => {
   try {
-    // 1. Obtener todas las localizaciones y crear el array A con name e id
-    const Localizacion = require("../localizaciones/localizacion.model");
-    const localizaciones = await Localizacion.find({}, "name _id");
-    const arrayConNameId = localizaciones.map((loc) => ({
-      name: loc.name,
-      id: loc._id,
-    }));
+    const migration = req.body?.migration;
 
-    // 2. Obtener todos los eventos
-    const eventos = await Evento.find({});
-    let actualizados = 0;
-    let eventosActualizados = [];
-
-    for (const evento of eventos) {
-      // 3. Buscar coincidencia entre la parte de evento.site antes de la primera coma y name de A (case insensitive, ignorando acentos)
-      if (evento.site && typeof evento.site === "string") {
-        const normalize = (str) =>
-          str
-            .normalize("NFD")
-            .replace(/[\u0300-\u036f]/g, "")
-            .toLowerCase();
-        // Se toma solo la parte antes de la primera coma del campo site
-        // (p.ej. "Sala Apolo, Barcelona" → "sala apolo") para la comparación
-        const sitePart = normalize(evento.site.split(",")[0].trim());
-        const locMatch = arrayConNameId.find((loc) =>
-          sitePart.includes(normalize(loc.name)),
-        );
-        if (locMatch) {
-          // 4. Asignar location
-          evento.location = locMatch.id;
-
-          await evento.save();
-          actualizados++;
-          eventosActualizados.push(evento._id);
-        }
-      }
+    if (!eventoMigrationNames.includes(migration)) {
+      return res.status(400).json({
+        message: "Migración no válida",
+        availableMigrations: eventoMigrationNames,
+      });
     }
 
-    return res.status(200).json({
-      message: `Migración completada. Actualizados ${actualizados} eventos`,
-      eventosActualizados,
-    });
+    const { result } = await runEventoMigration(migration);
+    return res.status(200).json({ message: "Migración completada", result });
   } catch (error) {
-    console.error("Error al migrar campo site:", error);
+    console.error("Error al ejecutar migración de eventos:", error);
     return next(error);
   }
+};
+
+const updateSiteField = async (req, res) => {
+  return res.status(410).json({
+    message: "Esta migración ya fue ejecutada y no está disponible",
+  });
 };
 
 module.exports = {
@@ -503,5 +496,7 @@ module.exports = {
   sendEventosSemanalesHandler,
   remindEventosHandler,
   sendEventosDiarios,
+  sendEventosDiariosHandler,
   sendCorreccion,
+  runMigration,
 };

@@ -22,6 +22,7 @@ const EventoSchema = new mongoose.Schema(
     genre: { type: String },
     status: { type: String },
     highlighted: { type: Boolean, default: false },
+    sentToUsers: { type: Boolean, default: false },
     commentsCount: { type: Number, default: 0 },
     shortURL: { type: String, unique: true },
     festival: { type: mongoose.Schema.Types.ObjectId, ref: "festival" },
@@ -31,6 +32,8 @@ const EventoSchema = new mongoose.Schema(
     collection: "evento",
   }
 );
+
+EventoSchema.index({ sentToUsers: 1, date_start: 1, status: 1 });
 
 const Evento = mongoose.model("evento", EventoSchema);
 module.exports = Evento;
