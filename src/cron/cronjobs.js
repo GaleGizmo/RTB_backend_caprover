@@ -30,7 +30,7 @@ function startCronJobs() {
 
   // Envío diario de los eventos pendientes: todos los días a las 16:00 (hora Madrid)
   const eventosDiariosJob = new CronJob(
-    '0 16 * * *',
+    '0 16 * * 2-6,0',
     async () => {
       try {
         await connectDB();
